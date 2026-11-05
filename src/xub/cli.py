@@ -44,7 +44,7 @@ app = typer.Typer(
     help="Set up and manage a Linux-based workstation.",
     context_settings=CONTEXT_SETTINGS,
     no_args_is_help=True,
-    rich_markup_mode='rich',
+    rich_markup_mode=None,
 )
 
 
