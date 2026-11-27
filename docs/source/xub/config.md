@@ -43,9 +43,12 @@ In `~/.config/xub/`, hidden files and directories are ignored. For example,
 `~/.config/xub/track` might contain:
 
 ```toml
+[home]
 include = ['~/.config/{hypr,git,foot}']
-exclude = ['.*\.cache']
+exclude = ['(^|/)cache/']
 ```
+
+See {ref}`xub-track` for the meaning of these keys.
 
 The project root is the nearest directory, starting at the current working
 directory, that contains `pyproject.toml` or `.git`.

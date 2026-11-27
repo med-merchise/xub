@@ -16,6 +16,7 @@ code. The `xub` command-line interface is described in {ref}`xub-cli`.
 
 cli
 config
+track
 ```
 
 ## Package data
