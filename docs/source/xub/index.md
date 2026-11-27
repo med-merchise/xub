@@ -15,6 +15,7 @@ code. The `xub` command-line interface is described in {ref}`xub-cli`.
 :maxdepth: 1
 
 cli
+config
 ```
 
 ## Package data
