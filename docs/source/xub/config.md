@@ -55,7 +55,8 @@ directory, that contains `pyproject.toml` or `.git`.
 
 ## Dotenv files
 
-Each line has the form `KEY=VALUE`, optionally preceded by `export`:
+Dotenv files are parsed with [python-dotenv]. Each line has the form
+`KEY=VALUE`, optionally preceded by `export`:
 
 ```bash
 # Comments and blank lines are ignored.
@@ -65,7 +66,11 @@ GREETING="hello\nworld"   # escapes are processed inside double quotes
 PATTERN='a\nb'            # but not inside single quotes
 ```
 
-Variable references such as `${HOME}` are not expanded. Values are strings.
+Variable references such as `${HOME}` are not expanded. Values are strings;
+a key without `=` has an empty value. Lines that cannot be parsed are skipped
+with a warning.
+
+[python-dotenv]: https://pypi.org/project/python-dotenv/
 
 The dotenv variables are also added to `os.environ`, so code that reads
 environment variables sees them. A variable already set in the process

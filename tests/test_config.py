@@ -128,11 +128,10 @@ def test_read_dotenv(tmp_path):
     }
 
 
-def test_read_dotenv_invalid_line(tmp_path):
+def test_read_dotenv_skips_invalid_lines(tmp_path):
     path = tmp_path / '.env'
-    path.write_text("not a variable\n")
-    with pytest.raises(ConfigError, match='Invalid line'):
-        read_dotenv(path)
+    path.write_text("A=1\nnot a variable\nBARE\nREF=${HOME}\n")
+    assert read_dotenv(path) == {'A': '1', 'BARE': '', 'REF': '${HOME}'}
 
 
 def test_dotenv_precedence_and_export(config_dir, tmp_path, monkeypatch):

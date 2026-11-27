@@ -23,12 +23,13 @@ is loaded on first access and cached.
 """
 
 import os
-import re
 import tomllib
 from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any, Self
+
+from dotenv import dotenv_values
 
 __all__ = [
     'CONFIG_DIR',
@@ -51,13 +52,6 @@ DOTENV_FILES = ('.env', '.env.local')
 
 #: Entries whose presence marks a directory as a project root.
 ROOT_MARKERS = ('pyproject.toml', '.git')
-
-_DOTENV_LINE = re.compile(
-    r'''^\s*(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(?P<value>.*?)\s*$'''
-)
-
-_ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '"': '"', '\\': '\\'}
-_ESCAPE = re.compile(r'\\([ntr"\\])')
 
 
 class ConfigError(Exception):
@@ -176,44 +170,22 @@ def _read_toml(path: Path) -> dict[str, Any]:
         ) from error
 
 
-def _unquote(value: str) -> str:
-    """Return a dotenv value without quotes or trailing comments."""
-    if value[:1] in {'"', "'"}:
-        quote = value[0]
-        end = value.find(quote, 1)
-        if end != -1:
-            inner = value[1:end]
-            if quote == '"':
-                inner = _ESCAPE.sub(lambda m: _ESCAPES[m[1]], inner)
-            return inner
-    return re.sub(r'\s+#.*$', '', value)
-
-
 def read_dotenv(path: Path) -> dict[str, str]:
     """Return the variables defined in the dotenv file at `path`.
 
-    Each line has the form `KEY=VALUE`, optionally preceded by `export`.
-    Blank lines and lines starting with `#` are ignored.  Values may be
-    enclosed in single or double quotes; escape sequences are only processed
-    inside double quotes.  Unquoted values end at a ` #` comment.  Variable
-    references such as `${HOME}` are not expanded.
+    The file is parsed with :func:`dotenv.dotenv_values`.  Variable
+    references such as `${HOME}` are not expanded, and a key without a value
+    yields an empty string.  Lines that cannot be parsed are skipped with a
+    warning.
 
     """
     try:
-        text = path.read_text(encoding='utf-8')
+        values = dotenv_values(path, interpolate=False, encoding='utf-8')
     except OSError as error:
         raise ConfigError(
             f"Cannot read dotenv file {path}: {error}"
         ) from error
-    result = {}
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith('#'):
-            continue
-        match = _DOTENV_LINE.match(line)
-        if match is None:
-            raise ConfigError(f"Invalid line in dotenv file {path}: {line!r}")
-        result[match['key']] = _unquote(match['value'])
-    return result
+    return {key: value or '' for key, value in values.items()}
 
 
 def find_project_root(start: Path | None = None) -> Path | None:
