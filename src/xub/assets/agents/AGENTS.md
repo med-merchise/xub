@@ -18,6 +18,8 @@ When creating or editing Markdown (`.md`) or reStructuredText (`.rst`) files, us
 
 ## Python
 
+- When creating projects or modules generate use type checking by default (`typing.TYPE_CHECKING = True`) and never check for this constant to generate code.
+
 ### Python String Quoting Conventions
 
 Use string quotation marks according to the semantic purpose of the string:
