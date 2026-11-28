@@ -18,27 +18,5 @@ When creating or editing Markdown (`.md`) or reStructuredText (`.rst`) files, us
 
 ## Python
 
-- When creating projects or modules generate use type checking by default (`typing.TYPE_CHECKING = True`) and never check for this constant to generate code.
-
-### Python String Quoting Conventions
-
-Use string quotation marks according to the semantic purpose of the string:
-
-- **Double quotes (`"`)**: Use for natural language text intended for human consumption, including messages, descriptions, documentation, and user-facing output.
-- **Single quotes (`'`)**: Use for all other strings, including identifiers, dictionary keys, configuration values, paths, regular expressions, and machine-readable literals.
-- **Docstrings**: Always use triple double quotes (`"""`) in accordance with PEP 257.
-- **Embedded quotes**: Prefer the designated quotation style, but use the alternative when it avoids unnecessary escaping.
-- **Consistency**: Apply these conventions to both new and modified code.
-
-For example: `parser.add_argument('--verbose', help="Enable verbose output.")`.
-
-When generating `pyproject.toml`, Configure Ruff to preserve the existing quotation style rather than enforce a uniform style:
-
-```
-[tool.ruff.format]
-quote-style = "preserve"
-```
-
-### Python package documentation
-
-When creating or extending the documentation of a Python package, use the `scaffold-python-docs` skill.
+- Always load and follow the `python-conventions` skill before creating, modifying, refactoring, reviewing, or formatting Python code or Python project configuration files.
+- When creating or extending the documentation of a Python package, use the `scaffold-python-docs` skill.
