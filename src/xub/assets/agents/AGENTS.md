@@ -16,6 +16,10 @@
 
 When creating or editing Markdown (`.md`) or reStructuredText (`.rst`) files, use the `format-prose` skill.
 
+## Source Code
+
+For all possible programming languages, when generating source code, follow the `formal-code-logic` skill.
+
 ## Python
 
 - Always load and follow the `python-conventions` skill before creating, modifying, refactoring, reviewing, or formatting Python code or Python project configuration files.
