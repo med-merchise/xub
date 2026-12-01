@@ -45,7 +45,7 @@ In `~/.config/xub/`, hidden files and directories are ignored. For example,
 ```toml
 [home]
 include = ['~/.config/{hypr,git,foot}']
-exclude = ['(^|/)cache/']
+filter = ['- cache/']
 ```
 
 See {ref}`xub-track` for the meaning of these keys.

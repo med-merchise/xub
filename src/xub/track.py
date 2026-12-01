@@ -14,26 +14,25 @@ The tracking directory is `$TRACKING_DIR`, read after the dotenv files of
 :mod:`xub.config` are loaded, or `~/tracking/<HOST-NAME>-setup`.  Files are
 selected by the `[etc]` and `[home]` tables of `~/.config/xub/track`:
 
-- `include` -- shell-style wildcards, with `{a,b}` alternatives and `**` for
-  any number of directories; relative patterns start at the source root;
-- `exclude` -- regular expressions searched in the path relative to the
-  source root.
+- `include` -- shell-style patterns, with `{a,b}` alternatives and `**` for
+  any number of directories, expanded by `bash` into the source arguments of
+  `rsync`; relative patterns start at the source root;
+- `filter` -- `rsync` filter rules, such as `- cache/`, to exclude files.
 
 Every file and directory written into the tracking directory is owned by the
 current user and group, also when `xub` runs through `sudo`.
 
 """
 
-import glob
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -48,7 +47,6 @@ __all__ = [
     'Result',
     'Source',
     'app',
-    'expand_braces',
     'get_owner',
     'get_tracking_dir',
     'select',
@@ -138,116 +136,71 @@ def get_tracking_dir(owner: Owner | None = None) -> Path:
         return owner.home / 'tracking' / f'{host}-setup'
 
 
-def expand_braces(pattern: str) -> list[str]:
-    """Expand shell-style `{a,b}` alternatives, including nested ones.
+#: Characters that `bash` may expand in `include` patterns: braces,
+#: wildcards, and those of plain names.  Any other character is quoted.
+_EXPANDABLE = re.compile(r'[\w{},*?\[\]!^.\-/@%+=:]')
 
-    Braces without a top-level comma, such as `{a}`, are kept literally.  An
-    unclosed brace stops the expansion, and the rest is kept literally.
-
-    """
-    start, group, unclosed = 0, None, False
-    while (group is None) and (not unclosed) and (start < len(pattern)):
-        if pattern[start] == '{':
-            end, commas = _match_brace(pattern, start)
-            if end is not None:
-                if commas:
-                    group = (start, end, commas)
-                else:
-                    start += 1
-            else:
-                unclosed = True
-        else:
-            start += 1
-    if group is not None:
-        start, end, commas = group
-        head, tail = pattern[:start], pattern[end + 1 :]
-        bounds = [start, *commas, end]
-        options = [pattern[a + 1 : b] for a, b in pairwise(bounds)]
-        return [
-            expanded
-            for option in options
-            for expanded in expand_braces(head + option + tail)
-        ]
-    else:
-        return [pattern]
+#: `bash` script that prints its arguments expanded from the directory `$1`.
+_EXPAND = 'shopt -s globstar dotglob nullglob; cd -- "$1" && printf "%s\\0"'
 
 
-def _match_brace(pattern: str, start: int) -> tuple[int | None, list[int]]:
-    """Find the brace that closes `pattern[start]`, and its top-level commas.
-
-    Return the index of the closing brace, or `None` if there is none, and
-    the indexes of the commas directly inside the braces.
-
-    """
-    end, depth, commas, closed = start, 0, [], False
-    while (not closed) and (end < len(pattern)):
-        if pattern[end] == '{':
-            depth += 1
-        elif pattern[end] == '}':
-            depth -= 1
-            closed = depth == 0
-        elif pattern[end] == ',' and depth == 1:
-            commas.append(end)
-        if not closed:
-            end += 1
-    return (end if closed else None), commas
-
-
-def _is_excluded(relative: str, exclude: Iterable[re.Pattern[str]]) -> bool:
-    return any(regex.search(relative) for regex in exclude)
+def _word(pattern: str) -> str:
+    """Quote `pattern` for `bash`, except for its expandable characters."""
+    return ''.join(
+        char if _EXPANDABLE.fullmatch(char) else shlex.quote(char)
+        for char in pattern
+    )
 
 
 def select(
-    root: Path,
-    include: Iterable[str],
-    exclude: Iterable[str] = (),
-    home: Path | None = None,
-) -> Iterator[Path]:
-    """Yield the paths under `root` selected by the patterns.
+    root: Path, include: Iterable[str], home: Path | None = None
+) -> list[Path]:
+    """Return the paths under `root` selected by the `include` patterns.
 
-    Each `include` pattern is expanded (`{a,b}`, `~`, wildcards); matching
-    directories are walked recursively.  Paths are relative to `root`, and
-    sorted; paths outside `root` are ignored.  Directories are not yielded,
-    only regular files and symbolic links.  A path, or one of its parent
-    directories, that matches an `exclude` regular expression is skipped.
+    The patterns are expanded by `bash`, as command arguments are: `{a,b}`
+    alternatives, wildcards, and `**` for any number of directories; hidden
+    files match `*`.  Any other shell expansion, such as `$VAR` or command
+    substitution, is disabled by quoting.  A relative pattern starts at
+    `root`, and a leading `~` is `home`.
+
+    Paths are relative to `root`, and sorted.  Missing paths, paths outside
+    `root`, and paths inside another selected directory are ignored.
+
+    :raises OSError: If `bash` fails, for instance when `root` is missing.
 
     """
     home = home or Path.home()
-    regexes = [re.compile(pattern) for pattern in exclude]
     root = Path(os.path.abspath(root))
-    found: set[Path] = set()
+    words = []
     for pattern in include:
-        for expanded in expand_braces(pattern):
-            if expanded == '~' or expanded.startswith('~/'):
-                expanded = str(home) + expanded[1:]
-            full = os.path.join(root, expanded)
-            for match in glob.glob(full, recursive=True, include_hidden=True):
-                path = Path(os.path.abspath(match))
-                if path.is_relative_to(root):
-                    found.update(_walk(root, path, regexes))
-    yield from sorted(found)
-
-
-def _walk(
-    root: Path, path: Path, exclude: list[re.Pattern[str]]
-) -> Iterator[Path]:
-    relative = path.relative_to(root)
-    excluded = any(
-        _is_excluded(Path(*relative.parts[: i + 1]).as_posix(), exclude)
-        for i in range(len(relative.parts))
+        if pattern == '~' or pattern.startswith('~/'):
+            pattern = str(home) + pattern[1:]
+        words.append(_word(pattern))
+    process = subprocess.run(
+        ['bash', '--noprofile', '--norc', '-c', ' '.join([_EXPAND, *words])]
+        + ['bash', str(root)],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    if not excluded:
-        if path.is_dir() and not path.is_symlink():
-            try:
-                children = sorted(path.iterdir())
-            except OSError:
-                # Unreadable directories are reported by `sync`.
-                yield relative
-            else:
-                for child in children:
-                    yield from _walk(root, child, exclude)
-        elif path.is_symlink() or path.exists():
-            yield relative
+    if process.returncode == 0:
+        found: set[Path] = set()
+        for name in process.stdout.split('\0')[:-1]:
+            path = Path(os.path.abspath(root / name))
+            if (
+                path != root
+                and path.is_relative_to(root)
+                and os.path.lexists(path)
+            ):
+                found.add(path.relative_to(root))
+        return sorted(
+            path
+            for path in found
+            if not any(parent in found for parent in path.parents)
+        )
+    else:
+        message = process.stderr.strip()
+        raise OSError(message or f"bash exited with {process.returncode}")
 
 
 def _chown(path: Path, owner: Owner) -> None:
@@ -281,25 +234,34 @@ _FILE_ERROR = re.compile(
 _PARTIAL = (23, 24)
 
 
-def _pattern(relative: Path, directory: bool) -> str:
+def _pattern(relative: Path, suffix: str = '') -> str:
     """Return an anchored `rsync` filter pattern matching only `relative`.
 
-    A backslash escapes wildcards only in patterns that contain wildcards.
+    The `suffix` is `/` for a directory, or `/***` for a whole tree.  A
+    backslash escapes wildcards only in patterns that contain wildcards.
 
     """
     name = relative.as_posix()
-    if _WILDCARDS.search(name):
+    if _WILDCARDS.search(name + suffix):
         name = re.sub(r'([*?[\\])', r'\\\1', name)
-    return '/' + name + ('/' if directory else '')
+    return '/' + name + suffix
 
 
-def _rules(paths: Iterable[Path]) -> list[str]:
-    """Return `rsync` include patterns for `paths` and their ancestors."""
+def _rules(root: Path, paths: Iterable[Path]) -> list[str]:
+    """Return `rsync` include patterns for `paths` and their ancestors.
+
+    Directories under `root` are included with all their contents.
+
+    """
     rules: dict[str, None] = {}
     for relative in paths:
         for parent in reversed(relative.parents[:-1]):
-            rules[_pattern(parent, True)] = None
-        rules[_pattern(relative, False)] = None
+            rules[_pattern(parent, '/')] = None
+        source = root / relative
+        if source.is_dir() and not source.is_symlink():
+            rules[_pattern(relative, '/***')] = None
+        else:
+            rules[_pattern(relative)] = None
     return list(rules)
 
 
@@ -324,71 +286,94 @@ def sync(
     paths: Iterable[Path],
     owner: Owner,
     *,
+    filters: Iterable[str] = (),
     delete: bool = False,
     dry_run: bool = False,
 ) -> Result:
     """Copy `paths`, relative to `root`, from `root` into `dest` with `rsync`.
 
-    Regular files keep their contents, mode, and modification time; symbolic
-    links are copied as links.  Files with the same size and modification
-    time as their copy are skipped.  Every file and directory written is
-    owned by `owner`.
+    The paths are the source arguments of `rsync --relative`; directories are
+    copied with all their contents.  Regular files keep their contents, mode,
+    and modification time; symbolic links are copied as links.  Files with
+    the same size and modification time as their copy are skipped.  Every
+    file and directory written is owned by `owner`.
 
-    :param delete: Remove files in `dest` that are not in `paths`, and
-        directories left empty.  A `.git` entry at any level is never
-        removed.
+    :param filters: `rsync` filter rules, such as `- cache/`; patterns
+        starting with `/` are anchored at `root`.
+    :param delete: Remove files in `dest` that are not in `paths`, or that
+        are excluded by `filters`, and the directories left empty.  A `.git`
+        entry at any level is never removed.
     :param dry_run: Report what would change without writing anything.
 
     """
     result = Result()
-    selected: list[Path] = []
-    for relative in paths:
-        source = root / relative
-        if source.is_symlink() or not source.is_dir():
-            selected.append(relative)
-        else:
-            result.errors.append(
-                f"{relative.as_posix()}: cannot read directory"
-            )
+    root = Path(os.path.abspath(root))
+    selected = list(paths)
+    rules = [f'--filter={rule}' for rule in filters]
     command = shutil.which('rsync')
     if command is not None:
-        if not dry_run:
-            _make_dirs(dest, owner)
-        args = [
+        options = [
             command,
             '--recursive',
             '--links',
             '--perms',
             '--times',
             f'--chown={owner.uid}:{owner.gid}',
-            '--itemize-changes',
-            '--itemize-changes',
             '--out-format=%i %n',
-            '--filter=P .git',
-            '--from0',
-            '--include-from=-',
-            '--exclude=*',
         ]
-        if delete:
-            args += ['--delete', '--delete-excluded']
         if dry_run:
-            args.append('--dry-run')
-        args += [f'{root}/', f'{dest}/']
-        rules = ''.join(f'{rule}\0' for rule in _rules(selected))
-        process = subprocess.run(
-            args, input=rules, capture_output=True, text=True, check=False
-        )
-        _collect(process.stdout, result)
-        for line in process.stderr.splitlines():
-            if not line.startswith('rsync error:'):
-                result.errors.append(_error(line, root, dest))
-            elif process.returncode not in _PARTIAL:
-                result.errors.append(line)
+            options.append('--dry-run')
+        else:
+            _make_dirs(dest, owner)
+        if selected:
+            sources = [f'{root}/./{path.as_posix()}' for path in selected]
+            copy = [
+                *options,
+                '--relative',
+                '--itemize-changes',
+                '--itemize-changes',
+                *rules,
+                *sources,
+                f'{dest}/',
+            ]
+            _rsync(copy, '', root, dest, result)
+        if delete:
+            prune = [
+                *options,
+                '--existing',
+                '--ignore-existing',
+                '--delete',
+                '--delete-excluded',
+                '--filter=P .git',
+                *rules,
+                '--from0',
+                '--include-from=-',
+                '--exclude=*',
+                f'{root}/',
+                f'{dest}/',
+            ]
+            includes = ''.join(f'{rule}\0' for rule in _rules(root, selected))
+            _rsync(prune, includes, root, dest, result)
     else:
         result.errors.append("rsync: command not found")
     for names in (result.copied, result.unchanged, result.removed):
         names.sort()
     return result
+
+
+def _rsync(
+    args: list[str], stdin: str, root: Path, dest: Path, result: Result
+) -> None:
+    """Run `rsync` with `args` and `stdin`; add its outcome to `result`."""
+    process = subprocess.run(
+        args, input=stdin, capture_output=True, text=True, check=False
+    )
+    _collect(process.stdout, result)
+    for line in process.stderr.splitlines():
+        if not line.startswith('rsync error:'):
+            result.errors.append(_error(line, root, dest))
+        elif process.returncode not in _PARTIAL:
+            result.errors.append(line)
 
 
 def _collect(output: str, result: Result) -> None:
@@ -418,7 +403,7 @@ def _settings(config: Config, name: str) -> dict[str, Any]:
     settings = config.get(CONFIG_KEY, {}).get(name, {})
     return {
         'include': list(settings.get('include', [])),
-        'exclude': list(settings.get('exclude', [])),
+        'filter': list(settings.get('filter', [])),
     }
 
 
@@ -439,17 +424,10 @@ def _run(source: Source, options: _Options) -> bool:
         root = source.get_root(options.owner)
         dest = options.tracking_dir / source.name
         try:
-            paths = list(
-                select(
-                    root,
-                    settings['include'],
-                    settings['exclude'],
-                    options.owner.home,
-                )
-            )
-        except re.error as error:
+            paths = select(root, settings['include'], options.owner.home)
+        except OSError as error:
             typer.echo(
-                f"{source.name}: invalid exclude pattern: {error}", err=True
+                f"{source.name}: cannot expand 'include': {error}", err=True
             )
             ok = False
         else:
@@ -458,6 +436,7 @@ def _run(source: Source, options: _Options) -> bool:
                 dest,
                 paths,
                 options.owner,
+                filters=settings['filter'],
                 delete=options.delete,
                 dry_run=options.dry_run,
             )

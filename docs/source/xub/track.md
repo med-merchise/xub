@@ -51,7 +51,7 @@ A leading `~` in `TRACKING_DIR` is the home of the current user.
 
 ## Configuration
 
-Each source reads `include` and `exclude` from its table in
+Each source reads `include` and `filter` from its table in
 `~/.config/xub/track`:
 
 ```toml
@@ -63,31 +63,36 @@ include = [
     '~/.config/{hypr,omarchy,git,foot}',
     '~/.bash*',
 ]
-exclude = [
-    '(^|/)cache/',
-    '\.log$',
+filter = [
+    '- cache/',
+    '- *.log',
 ]
 ```
 
 `include`
-: Shell-style wildcards. Besides `*`, `?`, and `[...]`, a pattern can use
-  `{a,b}` alternatives, which can be nested, and `**` for any number of
-  directories. Hidden files match `*`. A relative pattern starts at the
-  source root, and `~` is the home of the current user. A matching directory
-  is copied with all its contents. Paths outside the source root are ignored.
+: Shell-style patterns, expanded by `bash` into the source arguments of
+  `rsync`, like `rsync ~/.config/{git,foot} DEST` in a shell. Besides `*`,
+  `?`, and `[...]`, a pattern can use `{a,b}` alternatives, which can be
+  nested, and `**` for any number of directories. Hidden files match `*`. Any
+  other shell expansion, such as `$VAR` or `$(command)`, is disabled. A
+  relative pattern starts at the source root, and `~` is the home of the
+  current user. A matching directory is copied with all its contents. Missing
+  paths and paths outside the source root are ignored.
 
-`exclude`
-: Regular expressions, searched with {func}`re.search` in each path relative
-  to the source root, such as `.config/foot/foot.ini`. If a directory matches,
-  its whole content is skipped.
+`filter`
+: `rsync` filter rules (see "FILTER RULES" in `man rsync`), passed as
+  `--filter` options in order. Use them to exclude files: `- cache/` skips
+  every directory named `cache`, and a pattern starting with `/`, such as
+  `- /.config/foot/foot.ini`, is anchored at the source root. They do not
+  select files, so a `+` rule cannot add files outside `include`.
 
 A source with no `include` patterns copies nothing and prints a hint.
 
 ## Copying
 
-Files are copied with `rsync`, which must be installed. The selection is
-made by `xub` and passed to `rsync` as filter rules, so only the selected
-files and their parent directories are visited.
+Files are copied with `rsync` and patterns are expanded with `bash`; both
+must be installed. Each matching path is a source argument of
+`rsync --relative`, so only the selected paths are visited.
 
 - Regular files keep their contents, mode, and modification time.
 - Symbolic links are copied as links, not followed.
@@ -97,9 +102,10 @@ files and their parent directories are visited.
 - Every file and directory written into the tracking directory is owned by
   the current user and group. Under `sudo`, that is the user that ran `sudo`
   (`SUDO_UID` and `SUDO_GID`), whose home and `~/.config/xub` are also used.
-- With `--delete`, files in the destination that are no longer selected are
-  removed, and so are directories left empty. Entries named `.git` are kept,
-  so the tracking directory can be a Git repository.
+- With `--delete`, files in the destination that are no longer selected, or
+  that `filter` excludes, are removed, and so are directories left empty.
+  Entries named `.git` are kept, so the tracking directory can be a Git
+  repository.
 
 ## API
 
@@ -124,8 +130,6 @@ files and their parent directories are visited.
 .. autofunction:: get_owner
 
 .. autofunction:: get_tracking_dir
-
-.. autofunction:: expand_braces
 
 .. autofunction:: select
 

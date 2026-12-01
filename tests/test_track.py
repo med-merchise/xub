@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from xub import cli, track
 from xub.config import Config
-from xub.track import Owner, expand_braces, select, sync
+from xub.track import Owner, select, sync
 
 runner = CliRunner()
 
@@ -18,27 +18,6 @@ def owner(tmp_path):
     home = tmp_path / 'home'
     home.mkdir()
     return Owner(os.getuid(), os.getgid(), home)
-
-
-@pytest.mark.parametrize(
-    ('pattern', 'expected'),
-    [
-        ('plain', ['plain']),
-        ('~/.config/{git,foot}', ['~/.config/git', '~/.config/foot']),
-        ('{a,b}/{c,d}', ['a/c', 'a/d', 'b/c', 'b/d']),
-        ('x{a,b{c,d}}', ['xa', 'xbc', 'xbd']),
-        ('{single}', ['{single}']),
-        ('a{b', ['a{b']),
-        ('{a,b}{c', ['a{c', 'b{c']),
-        ('{a{b,c}}', ['{ab}', '{ac}']),
-        ('}{a,b}', ['}a', '}b']),
-        ('{}', ['{}']),
-        ('{,}', ['', '']),
-        ('', ['']),
-    ],
-)
-def test_expand_braces(pattern, expected):
-    assert expand_braces(pattern) == expected
 
 
 @pytest.fixture
@@ -62,26 +41,55 @@ def tree(owner):
 def test_select(tree, owner):
     paths = select(
         tree,
-        ['~/.config/{git,foot}', '.bash*', '/outside/root'],
-        [r'(^|/)cache$'],
+        ['~/.config/{git,foot}', '.bash*', '/outside/root', '.config/git'],
         home=owner.home,
     )
     assert [p.as_posix() for p in paths] == [
         '.bashrc',
-        '.config/foot/foot.ini',
-        '.config/git/config',
-        '.config/git/link',
+        '.config/foot',
+        '.config/git',
     ]
 
 
-def test_select_recursive_wildcard(tree, owner):
-    paths = select(tree, ['**/*.ini', 'missing/*'], home=owner.home)
-    assert [p.as_posix() for p in paths] == ['.config/foot/foot.ini']
+@pytest.mark.parametrize(
+    ('patterns', 'expected'),
+    [
+        (['**/*.ini'], ['.config/foot/foot.ini']),
+        (['missing/*', 'missing'], []),
+        (['.config/[!fg]*'], ['.config/other']),
+        (
+            ['.config/{git/{config,link},other}'],
+            [
+                '.config/git/config',
+                '.config/git/link',
+                '.config/other',
+            ],
+        ),
+    ],
+)
+def test_select_patterns(tree, owner, patterns, expected):
+    paths = select(tree, patterns, home=owner.home)
+    assert [p.as_posix() for p in paths] == expected
+
+
+def test_select_does_not_run_commands(tree, owner):
+    for name in ['$(touch pwned)', '`touch pwned`', 'a b;touch pwned']:
+        (tree / name).write_text('')
+    patterns = ['$(touch pwned)', '`touch pwned`', 'a b;touch pwned', '$HOME']
+    paths = select(tree, patterns, home=owner.home)
+    assert [p.as_posix() for p in paths] == sorted(patterns[:3])
+    assert not (tree / 'pwned').exists()
+    assert not Path('pwned').exists()
 
 
 def test_select_rejects_paths_outside_root(tree, tmp_path, owner):
     (tmp_path / 'secret').write_text('')
-    assert list(select(tree, ['../secret'], home=owner.home)) == []
+    assert select(tree, ['../secret'], home=owner.home) == []
+
+
+def test_select_missing_root(tmp_path, owner):
+    with pytest.raises(OSError):
+        select(tmp_path / 'missing', ['*'], home=owner.home)
 
 
 def test_sync_copies_and_skips_unchanged(tree, tmp_path, owner):
@@ -102,7 +110,8 @@ def test_sync_copies_and_skips_unchanged(tree, tmp_path, owner):
         assert (info.st_uid, info.st_gid) == (owner.uid, owner.gid)
 
     result = sync(tree, dest, paths, owner)
-    assert result.copied == [] and len(result.unchanged) == 3
+    assert result.copied == []
+    assert len(result.unchanged) == 3
 
     (tree / 'notes.txt').write_text('changed')
     result = sync(tree, dest, paths, owner)
@@ -130,7 +139,7 @@ def test_sync_delete(tree, tmp_path, owner):
     assert (dest / '.config/other/file').exists()
 
     result = sync(tree, dest, paths, owner, delete=True)
-    assert sorted(result.removed) == [
+    assert result.removed == [
         '.config/foot/cache/blob',
         '.config/foot/foot.ini',
         '.config/other/file',
@@ -138,6 +147,31 @@ def test_sync_delete(tree, tmp_path, owner):
     assert not (dest / '.config/foot').exists()
     assert (dest / '.git/HEAD').exists()
     assert (dest / '.config/git/config').exists()
+
+
+def test_sync_filters(tree, tmp_path, owner):
+    dest = tmp_path / 'dest'
+    paths = select(tree, ['.config'], home=owner.home)
+    result = sync(tree, dest, paths, owner, filters=['- cache/', '- /*/other'])
+    assert result.copied == [
+        '.config/foot/foot.ini',
+        '.config/git/config',
+        '.config/git/link',
+    ]
+
+    result = sync(tree, dest, paths, owner, filters=['- git/'], delete=True)
+    assert result.removed == ['.config/git/config', '.config/git/link']
+    assert sorted(result.copied) == [
+        '.config/foot/cache/blob',
+        '.config/other/file',
+    ]
+
+
+def test_sync_invalid_filter(tree, tmp_path, owner):
+    paths = select(tree, ['notes.txt'], home=owner.home)
+    result = sync(tree, tmp_path / 'dest', paths, owner, filters=['x bad'])
+    assert result.copied == []
+    assert any('Unknown filter rule' in error for error in result.errors)
 
 
 def test_sync_names_with_wildcards(tmp_path, owner):
@@ -194,7 +228,7 @@ def cli_env(tree, tmp_path, owner, monkeypatch):
     config = Config(
         track={
             'etc': {'include': ['NetworkManager']},
-            'home': {'include': ['~/.config/git'], 'exclude': ['link$']},
+            'home': {'include': ['~/.config/git'], 'filter': ['- link']},
         }
     )
     monkeypatch.setattr(track, 'SOURCES', sources)
@@ -231,9 +265,9 @@ def test_cli_track_without_include(cli_env):
     assert 'nothing to track' in result.output
 
 
-def test_cli_track_invalid_exclude(cli_env):
+def test_cli_track_invalid_filter(cli_env):
     dest, config = cli_env
-    config.track.home.exclude = ['(']
+    config.track.home.filter = ['x bad']
     result = runner.invoke(cli.app, ['track', '-d', str(dest), 'home'])
     assert result.exit_code == 1
-    assert 'invalid exclude pattern' in result.output
+    assert 'Unknown filter rule' in result.output
