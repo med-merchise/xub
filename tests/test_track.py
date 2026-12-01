@@ -28,6 +28,13 @@ def owner(tmp_path):
         ('{a,b}/{c,d}', ['a/c', 'a/d', 'b/c', 'b/d']),
         ('x{a,b{c,d}}', ['xa', 'xbc', 'xbd']),
         ('{single}', ['{single}']),
+        ('a{b', ['a{b']),
+        ('{a,b}{c', ['a{c', 'b{c']),
+        ('{a{b,c}}', ['{ab}', '{ac}']),
+        ('}{a,b}', ['}a', '}b']),
+        ('{}', ['{}']),
+        ('{,}', ['', '']),
+        ('', ['']),
     ],
 )
 def test_expand_braces(pattern, expected):
@@ -131,6 +138,17 @@ def test_sync_delete(tree, tmp_path, owner):
     assert not (dest / '.config/foot').exists()
     assert (dest / '.git/HEAD').exists()
     assert (dest / '.config/git/config').exists()
+
+
+def test_sync_names_with_wildcards(tmp_path, owner):
+    root = tmp_path / 'root'
+    (root / 'a[1]').mkdir(parents=True)
+    for name in ['a[1]/x*y', 'a[1]/xzy', '- z', 'w\\z']:
+        (root / name).write_text(name)
+    paths = [Path('a[1]/x*y'), Path('- z'), Path('w\\z')]
+    result = sync(root, tmp_path / 'dest', paths, owner)
+    assert result.copied == ['- z', 'a[1]/x*y', 'w\\z']
+    assert not (tmp_path / 'dest/a[1]/xzy').exists()
 
 
 def test_sync_reports_unreadable_files(tree, tmp_path, owner):

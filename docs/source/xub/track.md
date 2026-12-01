@@ -85,8 +85,13 @@ A source with no `include` patterns copies nothing and prints a hint.
 
 ## Copying
 
+Files are copied with `rsync`, which must be installed. The selection is
+made by `xub` and passed to `rsync` as filter rules, so only the selected
+files and their parent directories are visited.
+
 - Regular files keep their contents, mode, and modification time.
 - Symbolic links are copied as links, not followed.
+- Directories keep the mode and modification time of their source.
 - A file with the same size and modification time as its copy is unchanged
   and skipped.
 - Every file and directory written into the tracking directory is owned by

@@ -1,7 +1,8 @@
 """Keep a record of system changes.
 
-The `xub track` command copies selected files from several sources into a
-common tracking directory, so changes can be reviewed and versioned there.
+The `xub track` command copies selected files, with `rsync`, from several
+sources into a common tracking directory, so changes can be reviewed and
+versioned there.
 Each source is a subcommand with its own subdirectory:
 
 - `xub track etc` copies from `/etc` into `$TRACKING_DIR/etc`;
@@ -29,7 +30,7 @@ import pwd
 import re
 import shutil
 import socket
-import stat
+import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -128,37 +129,37 @@ def get_tracking_dir(owner: Owner | None = None) -> Path:
     owner = owner or get_owner()
     get_config()
     value = os.environ.get(TRACKING_DIR_VAR)
-    if not value:
+    if value:
+        if value == '~' or value.startswith('~/'):
+            value = str(owner.home) + value[1:]
+        return Path(value)
+    else:
         host = socket.gethostname().split('.')[0]
         return owner.home / 'tracking' / f'{host}-setup'
-    if value == '~' or value.startswith('~/'):
-        value = str(owner.home) + value[1:]
-    return Path(value)
 
 
 def expand_braces(pattern: str) -> list[str]:
     """Expand shell-style `{a,b}` alternatives, including nested ones.
 
-    Braces without a top-level comma, such as `{a}`, are kept literally.
+    Braces without a top-level comma, such as `{a}`, are kept literally.  An
+    unclosed brace stops the expansion, and the rest is kept literally.
 
     """
-    for start, char in enumerate(pattern):
-        if char != '{':
-            continue
-        depth, commas = 0, []
-        for end in range(start, len(pattern)):
-            if pattern[end] == '{':
-                depth += 1
-            elif pattern[end] == '}':
-                depth -= 1
-                if depth == 0:
-                    break
-            elif pattern[end] == ',' and depth == 1:
-                commas.append(end)
+    start, group, unclosed = 0, None, False
+    while (group is None) and (not unclosed) and (start < len(pattern)):
+        if pattern[start] == '{':
+            end, commas = _match_brace(pattern, start)
+            if end is not None:
+                if commas:
+                    group = (start, end, commas)
+                else:
+                    start += 1
+            else:
+                unclosed = True
         else:
-            return [pattern]
-        if not commas:
-            continue
+            start += 1
+    if group is not None:
+        start, end, commas = group
         head, tail = pattern[:start], pattern[end + 1 :]
         bounds = [start, *commas, end]
         options = [pattern[a + 1 : b] for a, b in pairwise(bounds)]
@@ -167,7 +168,29 @@ def expand_braces(pattern: str) -> list[str]:
             for option in options
             for expanded in expand_braces(head + option + tail)
         ]
-    return [pattern]
+    else:
+        return [pattern]
+
+
+def _match_brace(pattern: str, start: int) -> tuple[int | None, list[int]]:
+    """Find the brace that closes `pattern[start]`, and its top-level commas.
+
+    Return the index of the closing brace, or `None` if there is none, and
+    the indexes of the commas directly inside the braces.
+
+    """
+    end, depth, commas, closed = start, 0, [], False
+    while (not closed) and (end < len(pattern)):
+        if pattern[end] == '{':
+            depth += 1
+        elif pattern[end] == '}':
+            depth -= 1
+            closed = depth == 0
+        elif pattern[end] == ',' and depth == 1:
+            commas.append(end)
+        if not closed:
+            end += 1
+    return (end if closed else None), commas
 
 
 def _is_excluded(relative: str, exclude: Iterable[re.Pattern[str]]) -> bool:
@@ -209,41 +232,22 @@ def _walk(
     root: Path, path: Path, exclude: list[re.Pattern[str]]
 ) -> Iterator[Path]:
     relative = path.relative_to(root)
-    if relative.parts and any(
+    excluded = any(
         _is_excluded(Path(*relative.parts[: i + 1]).as_posix(), exclude)
         for i in range(len(relative.parts))
-    ):
-        return
-    if path.is_dir() and not path.is_symlink():
-        try:
-            children = sorted(path.iterdir())
-        except OSError:
-            # Unreadable directories are reported by `sync`.
-            yield relative
-            return
-        for child in children:
-            yield from _walk(root, child, exclude)
-    elif path.is_symlink() or path.exists():
-        yield relative
-
-
-def _same(source: Path, target: Path) -> bool:
-    """Tell whether `target` is already an up-to-date copy of `source`."""
-    try:
-        src, dst = source.lstat(), target.lstat()
-    except OSError:
-        return False
-    if stat.S_ISLNK(src.st_mode) or stat.S_ISLNK(dst.st_mode):
-        return (
-            stat.S_ISLNK(src.st_mode)
-            and stat.S_ISLNK(dst.st_mode)
-            and os.readlink(source) == os.readlink(target)
-        )
-    return (
-        stat.S_ISREG(dst.st_mode)
-        and src.st_size == dst.st_size
-        and src.st_mtime_ns == dst.st_mtime_ns
     )
+    if not excluded:
+        if path.is_dir() and not path.is_symlink():
+            try:
+                children = sorted(path.iterdir())
+            except OSError:
+                # Unreadable directories are reported by `sync`.
+                yield relative
+            else:
+                for child in children:
+                    yield from _walk(root, child, exclude)
+        elif path.is_symlink() or path.exists():
+            yield relative
 
 
 def _chown(path: Path, owner: Owner) -> None:
@@ -252,19 +256,66 @@ def _chown(path: Path, owner: Owner) -> None:
         os.lchown(path, owner.uid, owner.gid)
 
 
-def _make_dirs(base: Path, relative: Path, owner: Owner) -> None:
-    """Create `base / relative` and missing ancestors, owned by `owner`.
-
-    Existing directories from `base` down are also given to `owner`.
-
-    """
-    target = base / relative
+def _make_dirs(target: Path, owner: Owner) -> None:
+    """Create `target` and missing ancestors, owned by `owner`."""
     for directory in reversed((target, *target.parents)):
         if not directory.exists():
             directory.mkdir()
             _chown(directory, owner)
-        elif directory == base or directory.is_relative_to(base):
+        elif directory == target:
             _chown(directory, owner)
+
+
+#: Wildcard characters of `rsync` filter patterns.
+_WILDCARDS = re.compile(r'[*?[]')
+
+#: An item of `rsync --out-format='%i %n'`: change summary and name.
+_ITEM = re.compile(r'^(\*deleting +|[<>ch.][fdLDS].{9} )(.+)$')
+
+#: An `rsync` error about a file: quoted path and reason.
+_FILE_ERROR = re.compile(
+    r'"(?P<path>[^"]+)"[^"]*: (?P<reason>[^:"]+?)(?: \(\d+\))?$'
+)
+
+#: `rsync` exit status for partial transfers (some files failed).
+_PARTIAL = (23, 24)
+
+
+def _pattern(relative: Path, directory: bool) -> str:
+    """Return an anchored `rsync` filter pattern matching only `relative`.
+
+    A backslash escapes wildcards only in patterns that contain wildcards.
+
+    """
+    name = relative.as_posix()
+    if _WILDCARDS.search(name):
+        name = re.sub(r'([*?[\\])', r'\\\1', name)
+    return '/' + name + ('/' if directory else '')
+
+
+def _rules(paths: Iterable[Path]) -> list[str]:
+    """Return `rsync` include patterns for `paths` and their ancestors."""
+    rules: dict[str, None] = {}
+    for relative in paths:
+        for parent in reversed(relative.parents[:-1]):
+            rules[_pattern(parent, True)] = None
+        rules[_pattern(relative, False)] = None
+    return list(rules)
+
+
+def _error(line: str, root: Path, dest: Path) -> str:
+    """Rewrite an `rsync` error line as `<relative-path>: <reason>`."""
+    match = _FILE_ERROR.search(line)
+    if match is not None:
+        path = Path(match['path'])
+        base = next((b for b in (root, dest) if path.is_relative_to(b)), None)
+        if base is not None:
+            relative = path.relative_to(base).as_posix()
+            return f"{relative}: {match['reason']}"
+        else:
+            return line
+    else:
+        return line
 
 
 def sync(
@@ -276,81 +327,91 @@ def sync(
     delete: bool = False,
     dry_run: bool = False,
 ) -> Result:
-    """Copy `paths`, relative to `root`, from `root` into `dest`.
+    """Copy `paths`, relative to `root`, from `root` into `dest` with `rsync`.
 
     Regular files keep their contents, mode, and modification time; symbolic
-    links are copied as links.  Unchanged files are skipped.  Every file and
-    directory written is owned by `owner`.
+    links are copied as links.  Files with the same size and modification
+    time as their copy are skipped.  Every file and directory written is
+    owned by `owner`.
 
-    :param delete: Remove files in `dest` that are not in `paths`.  A `.git`
-        entry at any level is never removed.
+    :param delete: Remove files in `dest` that are not in `paths`, and
+        directories left empty.  A `.git` entry at any level is never
+        removed.
     :param dry_run: Report what would change without writing anything.
 
     """
     result = Result()
-    expected: set[Path] = set()
+    selected: list[Path] = []
     for relative in paths:
-        expected.add(relative)
-        source, target = root / relative, dest / relative
-        name = relative.as_posix()
-        if source.is_dir() and not source.is_symlink():
-            result.errors.append(f"{name}: cannot read directory")
-            continue
-        if _same(source, target):
-            result.unchanged.append(name)
-            continue
+        source = root / relative
+        if source.is_symlink() or not source.is_dir():
+            selected.append(relative)
+        else:
+            result.errors.append(
+                f"{relative.as_posix()}: cannot read directory"
+            )
+    command = shutil.which('rsync')
+    if command is not None:
         if not dry_run:
-            try:
-                _make_dirs(dest, relative.parent, owner)
-                if target.is_symlink() or target.is_file():
-                    target.unlink()
-                elif target.is_dir():
-                    shutil.rmtree(target)
-                shutil.copy2(source, target, follow_symlinks=False)
-                _chown(target, owner)
-            except OSError as error:
-                result.errors.append(f"{name}: {error.strerror or error}")
-                continue
-        result.copied.append(name)
-    if delete and dest.is_dir():
-        _prune(dest, dest, expected, result, dry_run)
+            _make_dirs(dest, owner)
+        args = [
+            command,
+            '--recursive',
+            '--links',
+            '--perms',
+            '--times',
+            f'--chown={owner.uid}:{owner.gid}',
+            '--itemize-changes',
+            '--itemize-changes',
+            '--out-format=%i %n',
+            '--filter=P .git',
+            '--from0',
+            '--include-from=-',
+            '--exclude=*',
+        ]
+        if delete:
+            args += ['--delete', '--delete-excluded']
+        if dry_run:
+            args.append('--dry-run')
+        args += [f'{root}/', f'{dest}/']
+        rules = ''.join(f'{rule}\0' for rule in _rules(selected))
+        process = subprocess.run(
+            args, input=rules, capture_output=True, text=True, check=False
+        )
+        _collect(process.stdout, result)
+        for line in process.stderr.splitlines():
+            if not line.startswith('rsync error:'):
+                result.errors.append(_error(line, root, dest))
+            elif process.returncode not in _PARTIAL:
+                result.errors.append(line)
+    else:
+        result.errors.append("rsync: command not found")
+    for names in (result.copied, result.unchanged, result.removed):
+        names.sort()
     return result
 
 
-def _prune(
-    dest: Path,
-    directory: Path,
-    expected: set[Path],
-    result: Result,
-    dry_run: bool,
-) -> bool:
-    """Remove unexpected files below `directory`; tell if it became empty."""
-    empty = True
-    for path in sorted(directory.iterdir()):
-        if path.name == '.git':
-            empty = False
-            continue
-        relative = path.relative_to(dest)
-        if path.is_dir() and not path.is_symlink():
-            if _prune(dest, path, expected, result, dry_run) and not dry_run:
-                path.rmdir()
+def _collect(output: str, result: Result) -> None:
+    """Add the files itemized by `rsync` in `output` to `result`."""
+    for line in output.splitlines():
+        match = _ITEM.match(line)
+        if match is not None and not match[2].endswith('/'):
+            change, name = match[1].rstrip(), match[2]
+            if change == '*deleting':
+                result.removed.append(name)
+            elif change[0] == '.' and change[2:].strip() == '':
+                result.unchanged.append(name)
             else:
-                empty = False
-        elif relative not in expected:
-            result.removed.append(relative.as_posix())
-            if not dry_run:
-                path.unlink()
-        else:
-            empty = False
-    return empty
+                result.copied.append(name)
 
 
 def _load_config(owner: Owner) -> Config:
     """Return the configuration of `owner`, also under `sudo`."""
     if owner.home == Path.home():
         return get_config()
-    relative = CONFIG_DIR.expanduser().relative_to(Path.home())
-    return load(owner.home / relative)
+    else:
+        relative = CONFIG_DIR.expanduser().relative_to(Path.home())
+        return load(owner.home / relative)
 
 
 def _settings(config: Config, name: str) -> dict[str, Any]:
@@ -374,53 +435,61 @@ class _Options:
 def _run(source: Source, options: _Options) -> bool:
     """Track `source`; return whether it finished without errors."""
     settings = _settings(options.config, source.name)
-    if not settings['include']:
+    if settings['include']:
+        root = source.get_root(options.owner)
+        dest = options.tracking_dir / source.name
+        try:
+            paths = list(
+                select(
+                    root,
+                    settings['include'],
+                    settings['exclude'],
+                    options.owner.home,
+                )
+            )
+        except re.error as error:
+            typer.echo(
+                f"{source.name}: invalid exclude pattern: {error}", err=True
+            )
+            ok = False
+        else:
+            result = sync(
+                root,
+                dest,
+                paths,
+                options.owner,
+                delete=options.delete,
+                dry_run=options.dry_run,
+            )
+            _report(source.name, dest, result, options)
+            ok = not result.errors
+    else:
         typer.echo(
             f"{source.name}: nothing to track; add 'include' to the"
             f" [{source.name}] table of ~/.config/xub/{CONFIG_KEY}.",
             err=True,
         )
-        return True
-    root = source.get_root(options.owner)
-    dest = options.tracking_dir / source.name
-    try:
-        paths = list(
-            select(
-                root,
-                settings['include'],
-                settings['exclude'],
-                options.owner.home,
-            )
-        )
-    except re.error as error:
-        typer.echo(
-            f"{source.name}: invalid exclude pattern: {error}", err=True
-        )
-        return False
-    result = sync(
-        root,
-        dest,
-        paths,
-        options.owner,
-        delete=options.delete,
-        dry_run=options.dry_run,
-    )
-    for name in result.copied:
-        typer.echo(f"copied {source.name}/{name}")
-    for name in result.removed:
-        typer.echo(f"removed {source.name}/{name}")
+        ok = True
+    return ok
+
+
+def _report(name: str, dest: Path, result: Result, options: _Options) -> None:
+    """Print the outcome of tracking the source `name` into `dest`."""
+    for path in result.copied:
+        typer.echo(f"copied {name}/{path}")
+    for path in result.removed:
+        typer.echo(f"removed {name}/{path}")
     if options.verbose:
-        for name in result.unchanged:
-            typer.echo(f"unchanged {source.name}/{name}")
+        for path in result.unchanged:
+            typer.echo(f"unchanged {name}/{path}")
     for message in result.errors:
-        typer.echo(f"error: {source.name}/{message}", err=True)
+        typer.echo(f"error: {name}/{message}", err=True)
     prefix = "would copy" if options.dry_run else "copied"
     typer.echo(
-        f"{source.name}: {prefix} {len(result.copied)},"
+        f"{name}: {prefix} {len(result.copied)},"
         f" unchanged {len(result.unchanged)}, removed {len(result.removed)},"
         f" errors {len(result.errors)} -> {dest}"
     )
-    return not result.errors
 
 
 #: The `track` group of commands.
