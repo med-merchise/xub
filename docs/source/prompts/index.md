@@ -13,4 +13,5 @@ module-track
 rsync-shell-style-wildcards
 assets-docs
 extract-agent-skills
+project-level-agent-resources
 ```
