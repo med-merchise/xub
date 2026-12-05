@@ -22,6 +22,6 @@ Load the `python-conventions` and `formal-code-logic` skills first. Use `src/xub
 4. **Configuration.** Read settings from `xub.config.config` (file `~/.config/xub/<name>` becomes key `<name>`). Accept an explicit argument that overrides the configuration, for tests.
 5. **System changes.** Call external programs with `subprocess.run([...], check=...)` and an argument list, never `shell=True` with interpolated values. Check required programs with `shutil.which` and fail with a clear message. Keep operations idempotent.
 6. **Tests.** Create `tests/test_<name>.py`. Test the functions with `tmp_path` fixtures and the CLI with `typer.testing.CliRunner` against `xub.cli.app`. Never touch the real `$HOME`, `/etc`, or `~/.config/xub`.
-7. **Documentation.** Use the `scaffold-python-docs` skill: create `docs/source/xub/<name>.md` with a `(xub-<name>)=` label, `automodule`, a **Usage** section with the command and option tables, a **Configuration** section, and an **API** section; add the page to the toctree of `docs/source/xub/index.md`.
+7. **Documentation.** Use the `python-sphinx-scaffold` skill: create `docs/source/xub/<name>.md` with a `(xub-<name>)=` label, `automodule`, a **Usage** section with the command and option tables, a **Configuration** section, and an **API** section; add the page to the toctree of `docs/source/xub/index.md`.
 8. **Backlog.** Update `docs/source/backlog.md` if the command completes or creates a task.
 9. **Verify.** Use the `check-project` skill and run `uv run xub <name> --help`.

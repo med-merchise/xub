@@ -9,10 +9,10 @@ into skills keeps the global instructions short.
 
 ## Skills
 
-| Skill                  | Purpose                                                |
-| ---------------------- | ------------------------------------------------------ |
-| `format-prose`         | Wrap Markdown and reStructuredText at the fill column. |
-| `scaffold-python-docs` | Set up Sphinx, MyST, and autodoc for a Python package. |
+| Skill                    | Purpose                                                |
+| ------------------------ | ------------------------------------------------------ |
+| `format-prose`           | Wrap Markdown and reStructuredText at the fill column. |
+| `python-sphinx-scaffold` | Set up Sphinx, MyST, and autodoc for a Python package. |
 
 ## Format
 
@@ -57,7 +57,7 @@ keep the skills that each agent already ships:
 
 ```bash
 src=~/.config/xub/agents/skills
-for skill in format-prose scaffold-python-docs; do
+for skill in format-prose python-sphinx-scaffold; do
     ln -sfn "$src/$skill" ~/.codex/skills/$skill          # Codex
     ln -sfn "$src/$skill" ~/.gemini/config/skills/$skill  # Antigravity
     gemini skills link --consent "$src/$skill"            # Gemini CLI

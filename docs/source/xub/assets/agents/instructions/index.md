@@ -34,7 +34,7 @@ Python
 : String quoting conventions (double quotes for human-readable text, single
   quotes for everything else, `"""` for docstrings) and the Ruff
   `quote-style = "preserve"` setting. Package documentation delegates to the
-  `scaffold-python-docs` skill.
+  `python-sphinx-scaffold` skill.
 
 ## Source
 

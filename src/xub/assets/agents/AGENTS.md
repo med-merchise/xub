@@ -23,4 +23,4 @@ For all possible programming languages, when generating source code, follow the 
 ## Python
 
 - Always load and follow the `python-conventions` skill before creating, modifying, refactoring, reviewing, or formatting Python code or Python project configuration files.
-- When creating or extending the documentation of a Python package, use the `scaffold-python-docs` skill.
+- When creating or extending the documentation of a Python package, use the `python-sphinx-scaffold` skill.

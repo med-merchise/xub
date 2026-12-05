@@ -1,5 +1,5 @@
 ---
-name: scaffold-python-docs
+name: python-sphinx-scaffold
 description: Set up or extend Sphinx documentation for a Python package using Markdown (myst-parser) and autodoc, with a docs/source/<project> folder that mirrors the code. Use when creating a docs/ tree for a Python project, adding pages for new modules, or wiring docstrings into the documentation.
 ---
 

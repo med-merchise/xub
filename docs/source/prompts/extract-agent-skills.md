@@ -7,7 +7,7 @@ The file `src/xub/assets/agents/AGENTS.md` serves as a common base for all AI ag
 
 Convert the following sections from this file into skills:
 - Documentation Formatting -> format-prose
-- Python Package Documentation -> scaffold-python-docs
+- Python Package Documentation -> python-sphinx-scaffold
 
 These skills should follow the Claude Code plugin format—using the `xub:` prefix—while remaining compatible for use in Codex and Gemini/Antigravity.
 

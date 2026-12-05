@@ -11,17 +11,17 @@ Skills are invoked by name. In Claude Code, project skills use `/<skill>` and th
 - Project skills live in `.agents/skills/` (read by Codex and Gemini CLI); `.claude/skills` is a symbolic link to it for Claude Code.
 - Shared user-level skills live in `src/xub/assets/agents/skills/` and are installed as the `xub` plugin (see `docs/source/how-to/shared-ai-files.md`). If they are not installed, read the `SKILL.md` file at that path instead.
 
-| Skill                  | Level   | Use it to                                                   |
-| ---------------------- | ------- | ----------------------------------------------------------- |
-| `check-project`        | project | Run tests, linters, and the documentation build.            |
-| `add-cli-command`      | project | Add a `xub` command or group of commands.                   |
-| `add-setup-step`       | project | Document a package, configuration, or setup step.           |
-| `add-shared-skill`     | project | Create or change a shared skill in `src/xub/assets/agents`. |
-| `record-prompt`        | project | Save a prompt in `docs/source/prompts`.                     |
-| `python-conventions`   | user    | Write Python code and `pyproject.toml`.                     |
-| `formal-code-logic`    | user    | Structure control flow in any source code.                  |
-| `format-prose`         | user    | Wrap Markdown and reStructuredText prose.                   |
-| `scaffold-python-docs` | user    | Document Python modules with Sphinx and autodoc.            |
+| Skill                    | Level   | Use it to                                                   |
+| ------------------------ | ------- | ----------------------------------------------------------- |
+| `check-project`          | project | Run tests, linters, and the documentation build.            |
+| `add-cli-command`        | project | Add a `xub` command or group of commands.                   |
+| `add-setup-step`         | project | Document a package, configuration, or setup step.           |
+| `add-shared-skill`       | project | Create or change a shared skill in `src/xub/assets/agents`. |
+| `record-prompt`          | project | Save a prompt in `docs/source/prompts`.                     |
+| `python-conventions`     | user    | Write Python code and `pyproject.toml`.                     |
+| `formal-code-logic`      | user    | Structure control flow in any source code.                  |
+| `format-prose`           | user    | Wrap Markdown and reStructuredText prose.                   |
+| `python-sphinx-scaffold` | user    | Document Python modules with Sphinx and autodoc.            |
 
 ## Project layout
 
@@ -72,7 +72,7 @@ Xub changes a real system. When writing or running code:
 ## Documentation
 
 - Use the `format-prose` skill for every `.md` or `.rst` file, except agent documents such as this one and `SKILL.md` files.
-- Use the `scaffold-python-docs` skill when adding modules; each module has a page in `docs/source/xub/`.
+- Use the `python-sphinx-scaffold` skill when adding modules; each module has a page in `docs/source/xub/`.
 - Document packages, configuration, and setup steps with the `add-setup-step` skill.
 - Update `docs/source/backlog.md` when a task is completed or discovered.
 
